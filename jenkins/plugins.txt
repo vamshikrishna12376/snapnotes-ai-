@@ -1,0 +1,9 @@
+# Jenkins plugins preinstalled at image build time via jenkins-plugin-cli.
+workflow-aggregator
+git
+github-branch-source
+credentials-binding
+junit
+timestamper
+ws-cleanup
+pipeline-stage-view
