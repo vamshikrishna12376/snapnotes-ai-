@@ -14,7 +14,17 @@ async function setupTestDb() {
   tempUploadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'snapnotes-test-uploads-'));
   process.env.UPLOAD_DIR = tempUploadDir;
 
-  mongoServer = await MongoMemoryServer.create();
+  // MongoDB does not publish arm64 debian12 tarballs on fastdl.mongodb.org.
+  // Inside arm64 Linux containers (like local Jenkins on Apple Silicon), use the
+  // compatible ubuntu2204 aarch64 build instead.
+  const binaryOptions =
+    process.platform === 'linux' && process.arch === 'arm64'
+      ? { version: process.env.MONGOMS_VERSION || '7.0.14', os: 'linux', dist: 'ubuntu2204' }
+      : undefined;
+
+  mongoServer = await MongoMemoryServer.create(
+    binaryOptions ? { binary: binaryOptions } : undefined
+  );
   const uri = mongoServer.getUri();
   await mongoose.connect(uri);
 
