@@ -36,7 +36,7 @@
     "testMatch": [
       "**/tests/**/*.test.js"
     ],
-    "testTimeout": 30000,
+    "testTimeout": 180000,
     "clearMocks": true
   },
   "jest-junit": {

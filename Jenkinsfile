@@ -53,8 +53,25 @@ pipeline {
     stage('Lint & Test') {
       parallel {
         stage('Test API') {
+          environment {
+            MONGOMS_VERSION      = '7.0.14'
+            MONGOMS_DOWNLOAD_DIR = '/var/jenkins_home/.cache/mongodb-binaries'
+          }
           steps {
             dir('api') {
+              // Warm the MongoDB binary cache in a single process before Jest runs,
+              // so test suites never race each other or hit the hook timeout.
+              sh '''
+                mkdir -p "$MONGOMS_DOWNLOAD_DIR"
+                rm -f "$MONGOMS_DOWNLOAD_DIR"/*.lock "$MONGOMS_DOWNLOAD_DIR"/*.downloading
+                node -e "
+                  const { MongoMemoryServer } = require('mongodb-memory-server');
+                  const binary = process.platform === 'linux' && process.arch === 'arm64'
+                    ? { version: process.env.MONGOMS_VERSION, os: { os: 'linux', dist: 'ubuntu', release: '22.04' } }
+                    : undefined;
+                  MongoMemoryServer.create(binary ? { binary } : undefined).then(s => s.stop());
+                "
+              '''
               sh 'npm run test:ci'
             }
           }
