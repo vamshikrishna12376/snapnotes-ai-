@@ -16,10 +16,13 @@ async function setupTestDb() {
 
   // MongoDB does not publish arm64 debian12 tarballs on fastdl.mongodb.org.
   // Inside arm64 Linux containers (like local Jenkins on Apple Silicon), use the
-  // compatible ubuntu2204 aarch64 build instead.
+  // compatible ubuntu-22.04 aarch64 build instead.
   const binaryOptions =
     process.platform === 'linux' && process.arch === 'arm64'
-      ? { version: process.env.MONGOMS_VERSION || '7.0.14', os: 'linux', dist: 'ubuntu2204' }
+      ? {
+          version: process.env.MONGOMS_VERSION || '7.0.14',
+          os: { os: 'linux', dist: 'ubuntu', release: '22.04' },
+        }
       : undefined;
 
   mongoServer = await MongoMemoryServer.create(
