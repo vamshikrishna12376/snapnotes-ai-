@@ -5,6 +5,7 @@ const { env } = require('./config/env');
 const { isDbConnected } = require('./config/db');
 const authRoutes = require('./routes/auth.routes');
 const notesRoutes = require('./routes/notes.routes');
+const requestLogger = require('./middleware/requestLogger');
 const errorHandler = require('./middleware/errorHandler');
 const ApiError = require('./utils/ApiError');
 
@@ -44,6 +45,9 @@ app.use(
 // Cap JSON payload size at 1 MB to prevent oversized-body abuse.
 app.use(express.json({ limit: '1mb' }));
 
+// Structured JSON request logging (never logs secrets, tokens, or bodies).
+app.use(requestLogger);
+
 // Serve locally stored attachments in development (in prod, Azure Blob SAS URLs are returned).
 if (env.storageProvider === 'local') {
   app.use(
@@ -57,13 +61,15 @@ if (env.storageProvider === 'local') {
   );
 }
 
-// Health check endpoint (extended with DB status for uptime & smoke checks).
+// Health check endpoint (checks live DB connection state for uptime & smoke checks).
 app.get('/api/health', (_req, res) => {
   const dbConnected = isDbConnected();
   return res.status(dbConnected || env.isTest ? 200 : 503).json({
     data: {
       status: dbConnected ? 'ok' : 'degraded',
       database: dbConnected ? 'connected' : 'disconnected',
+      storageProvider: env.storageProvider,
+      uptimeSeconds: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
     },
   });

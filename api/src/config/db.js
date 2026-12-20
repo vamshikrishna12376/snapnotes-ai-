@@ -9,16 +9,23 @@ async function connectDB(uri) {
     throw new Error('MONGO_URI is required to connect to the database');
   }
 
-  // Cosmos DB for MongoDB does not support retryWrites=true on some API versions.
-  // Respect whatever is in the connection string rather than forcing retryWrites.
-  const connection = await mongoose.connect(uri, {
+  // Azure Cosmos DB for MongoDB requires retryWrites=false.
+  // Passing retryWrites: false automatically when connecting to Cosmos keeps
+  // local MongoDB untouched while preventing write errors in production.
+  const isCosmos = uri.includes('cosmos.azure.com');
+  const options = {
     serverSelectionTimeoutMS: 10000,
-  });
+    ...(isCosmos ? { retryWrites: false } : {}),
+  };
+
+  const connection = await mongoose.connect(uri, options);
 
   // Never log the full URI because it contains database credentials.
   const host = connection.connection.host || 'unknown-host';
   const dbName = connection.connection.name || 'default';
-  console.log(`[db] Connected to MongoDB (${host}/${dbName})`);
+  console.log(
+    `[db] Connected to ${isCosmos ? 'Cosmos DB (MongoDB API)' : 'MongoDB'} (${host}/${dbName})`
+  );
   return connection;
 }
 

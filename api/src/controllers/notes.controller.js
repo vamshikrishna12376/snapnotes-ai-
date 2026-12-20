@@ -28,6 +28,21 @@ async function presentNote(noteDoc) {
   return note;
 }
 
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isTextIndexUnsupported(err) {
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    err?.code === 27 ||
+    err?.codeName === 'IndexNotFound' ||
+    msg.includes('text index required') ||
+    msg.includes('text search is not supported') ||
+    msg.includes('index is missing')
+  );
+}
+
 /**
  * GET /api/notes?search=&tag=&page=1&limit=10
  */
@@ -35,22 +50,40 @@ const listNotes = asyncHandler(async (req, res) => {
   const { search, tag, page, limit } = req.query;
 
   // Always scope queries to the authenticated user.
-  const filter = { user: req.user._id };
+  const baseFilter = { user: req.user._id };
 
   if (tag) {
-    filter.tags = tag;
+    baseFilter.tags = tag;
   }
 
-  if (search) {
-    filter.$text = { $search: search };
-  }
-
+  const filter = search ? { ...baseFilter, $text: { $search: search } } : baseFilter;
   const skip = (page - 1) * limit;
 
-  const [rawNotes, total] = await Promise.all([
-    Note.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
-    Note.countDocuments(filter),
-  ]);
+  let rawNotes;
+  let total;
+
+  try {
+    [rawNotes, total] = await Promise.all([
+      Note.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+      Note.countDocuments(filter),
+    ]);
+  } catch (err) {
+    // Cosmos DB for MongoDB tiers/versions sometimes disallow $text queries or lack text indexes.
+    // Fall back gracefully to an escaped case-insensitive regex search on title and content.
+    if (search && isTextIndexUnsupported(err)) {
+      const regex = new RegExp(escapeRegex(search), 'i');
+      const regexFilter = {
+        ...baseFilter,
+        $or: [{ title: regex }, { content: regex }],
+      };
+      [rawNotes, total] = await Promise.all([
+        Note.find(regexFilter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+        Note.countDocuments(regexFilter),
+      ]);
+    } else {
+      throw err;
+    }
+  }
 
   const notes = await Promise.all(rawNotes.map((n) => presentNote(n)));
   const totalPages = total === 0 ? 1 : Math.ceil(total / limit);
