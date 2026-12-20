@@ -1,0 +1,210 @@
+const mongoose = require('mongoose');
+const Note = require('../models/Note');
+const storageService = require('../services/storage.service');
+const ApiError = require('../utils/ApiError');
+const asyncHandler = require('../utils/asyncHandler');
+
+function ensureValidObjectId(id, label = 'note') {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new ApiError(400, `Invalid ${label} ID`);
+  }
+}
+
+/**
+ * Resolve read URLs for attachments so Azure Blob can return time-limited SAS URLs
+ * without mutating the stored URL in MongoDB.
+ */
+async function presentNote(noteDoc) {
+  const note = noteDoc.toJSON ? noteDoc.toJSON() : { ...noteDoc };
+  if (Array.isArray(note.attachments) && note.attachments.length > 0) {
+    note.attachments = await Promise.all(
+      note.attachments.map(async (att) => ({
+        ...att,
+        url: await storageService.getReadUrl(att.storedName, att.url),
+      }))
+    );
+  }
+  return note;
+}
+
+/**
+ * GET /api/notes?search=&tag=&page=1&limit=10
+ */
+const listNotes = asyncHandler(async (req, res) => {
+  const { search, tag, page, limit } = req.query;
+
+  // Always scope queries to the authenticated user.
+  const filter = { user: req.user._id };
+
+  if (tag) {
+    filter.tags = tag;
+  }
+
+  if (search) {
+    filter.$text = { $search: search };
+  }
+
+  const skip = (page - 1) * limit;
+
+  const [rawNotes, total] = await Promise.all([
+    Note.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+    Note.countDocuments(filter),
+  ]);
+
+  const notes = await Promise.all(rawNotes.map((n) => presentNote(n)));
+  const totalPages = total === 0 ? 1 : Math.ceil(total / limit);
+
+  return res.status(200).json({
+    data: {
+      notes,
+      page,
+      limit,
+      total,
+      totalPages,
+    },
+  });
+});
+
+/**
+ * POST /api/notes
+ */
+const createNote = asyncHandler(async (req, res) => {
+  const { title, content, summary, tags } = req.body;
+
+  const note = await Note.create({
+    user: req.user._id,
+    title,
+    content,
+    summary: summary || '',
+    tags,
+  });
+
+  return res.status(201).json({ data: { note: await presentNote(note) } });
+});
+
+/**
+ * GET /api/notes/:id
+ */
+const getNote = asyncHandler(async (req, res) => {
+  ensureValidObjectId(req.params.id, 'note');
+
+  // Returning 404 (not 403) avoids revealing whether another user's note exists.
+  const note = await Note.findOne({ _id: req.params.id, user: req.user._id });
+  if (!note) {
+    throw new ApiError(404, 'Note not found');
+  }
+
+  return res.status(200).json({ data: { note: await presentNote(note) } });
+});
+
+/**
+ * PUT /api/notes/:id
+ */
+const updateNote = asyncHandler(async (req, res) => {
+  ensureValidObjectId(req.params.id, 'note');
+
+  const updates = {};
+  for (const field of ['title', 'content', 'summary', 'tags']) {
+    if (req.body[field] !== undefined) {
+      updates[field] = req.body[field];
+    }
+  }
+
+  const note = await Note.findOneAndUpdate(
+    { _id: req.params.id, user: req.user._id },
+    { $set: updates },
+    { new: true, runValidators: true }
+  );
+
+  if (!note) {
+    throw new ApiError(404, 'Note not found');
+  }
+
+  return res.status(200).json({ data: { note: await presentNote(note) } });
+});
+
+/**
+ * DELETE /api/notes/:id
+ */
+const deleteNote = asyncHandler(async (req, res) => {
+  ensureValidObjectId(req.params.id, 'note');
+
+  const note = await Note.findOneAndDelete({ _id: req.params.id, user: req.user._id });
+  if (!note) {
+    throw new ApiError(404, 'Note not found');
+  }
+
+  // Clean up all attached files from disk or Blob Storage.
+  await Promise.all(note.attachments.map((att) => storageService.remove(att.storedName)));
+
+  return res.status(200).json({ data: { deleted: true, id: String(note._id) } });
+});
+
+/**
+ * POST /api/notes/:id/attachments (multipart, field name "file")
+ */
+const addAttachment = asyncHandler(async (req, res) => {
+  ensureValidObjectId(req.params.id, 'note');
+
+  if (!req.file) {
+    throw new ApiError(400, 'Please attach a file using the "file" field');
+  }
+
+  // Verify ownership BEFORE writing the uploaded buffer to storage.
+  const note = await Note.findOne({ _id: req.params.id, user: req.user._id });
+  if (!note) {
+    throw new ApiError(404, 'Note not found');
+  }
+
+  const { storedName, url } = await storageService.save(req.file);
+
+  note.attachments.push({
+    // Keep original name strictly for display (sanitized of directory segments).
+    filename: req.file.originalname.replace(/^.*[/\\]/, '').slice(0, 255) || storedName,
+    storedName,
+    mimeType: req.file.mimetype,
+    size: req.file.size,
+    url,
+  });
+
+  await note.save();
+
+  return res.status(201).json({ data: { note: await presentNote(note) } });
+});
+
+/**
+ * DELETE /api/notes/:id/attachments/:attId
+ */
+const deleteAttachment = asyncHandler(async (req, res) => {
+  ensureValidObjectId(req.params.id, 'note');
+  ensureValidObjectId(req.params.attId, 'attachment');
+
+  const note = await Note.findOne({ _id: req.params.id, user: req.user._id });
+  if (!note) {
+    throw new ApiError(404, 'Note not found');
+  }
+
+  const attachment = note.attachments.id(req.params.attId);
+  if (!attachment) {
+    throw new ApiError(404, 'Attachment not found');
+  }
+
+  const { storedName } = attachment;
+  attachment.deleteOne();
+  await note.save();
+
+  await storageService.remove(storedName);
+
+  return res.status(200).json({ data: { note: await presentNote(note) } });
+});
+
+module.exports = {
+  listNotes,
+  createNote,
+  getNote,
+  updateNote,
+  deleteNote,
+  addAttachment,
+  deleteAttachment,
+  presentNote,
+};

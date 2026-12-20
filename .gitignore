@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Environment & secrets (never commit real .env files)
+.env
+.env.local
+.env.*.local
+*.env
+
+# Local uploaded files (keep folder via .gitkeep)
+api/uploads/*
+!api/uploads/.gitkeep
+
+# Next.js build output
+web/.next/
+web/out/
+web/next-env.d.ts
+
+# Test & CI artifacts
+coverage/
+junit.xml
+api/junit.xml
+api.zip
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
