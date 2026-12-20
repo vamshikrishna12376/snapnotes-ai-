@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Note = require('../models/Note');
 const storageService = require('../services/storage.service');
+const aiService = require('../services/ai.service');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 
@@ -198,6 +199,36 @@ const deleteAttachment = asyncHandler(async (req, res) => {
   return res.status(200).json({ data: { note: await presentNote(note) } });
 });
 
+/**
+ * POST /api/notes/:id/summarize
+ */
+const summarizeNote = asyncHandler(async (req, res) => {
+  ensureValidObjectId(req.params.id, 'note');
+
+  const note = await Note.findOne({ _id: req.params.id, user: req.user._id });
+  if (!note) {
+    throw new ApiError(404, 'Note not found');
+  }
+
+  if (!note.content || !note.content.trim()) {
+    throw new ApiError(400, 'Add some note content before summarizing');
+  }
+
+  const { summary, tags: suggestedTags } = await aiService.summarizeNote({
+    title: note.title,
+    content: note.content,
+  });
+
+  // Merge suggested tags with existing tags, deduplicate, and cap at 10.
+  const mergedTags = Array.from(new Set([...(note.tags || []), ...suggestedTags])).slice(0, 10);
+
+  note.summary = summary;
+  note.tags = mergedTags;
+  await note.save();
+
+  return res.status(200).json({ data: { note: await presentNote(note) } });
+});
+
 module.exports = {
   listNotes,
   createNote,
@@ -206,5 +237,6 @@ module.exports = {
   deleteNote,
   addAttachment,
   deleteAttachment,
+  summarizeNote,
   presentNote,
 };
